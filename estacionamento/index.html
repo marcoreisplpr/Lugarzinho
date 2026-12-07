@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lugarzinho</title>
+<meta name="author" content="MAL">
+<meta name="date" content="2026">
+<!-- Ideia: MAL. 2026, com Claude. -->
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+  body { font-family: system-ui, sans-serif; }
+  #status {
+    position: fixed; top: 10px; left: 10px; max-width: calc(100% - 190px);
+    z-index: 1000; background: #fff; padding: 6px 10px; border-radius: 8px;
+    font-size: 13px; line-height: 1.3; box-shadow: 0 1px 4px rgba(0,0,0,.2);
+  }
+  #credito {
+    position: fixed; top: 46px; left: 10px;
+    z-index: 1000; font-size: 11px; color: #555; background: rgba(255,255,255,.85);
+    padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+  }
+  #idiomas {
+    position: fixed; top: 10px; right: 10px; z-index: 1000; display: flex; gap: 4px;
+  }
+  #idiomas button {
+    border: 0; border-radius: 6px; padding: 4px 8px; font-size: 12px; font-weight: 600;
+    background: #fff; color: #333; box-shadow: 0 1px 4px rgba(0,0,0,.2);
+  }
+  #idiomas button.ativo { background: #2e7d32; color: #fff; }
+  #bar {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 1000;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px;
+    padding-bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    background: #fff; box-shadow: 0 -2px 8px rgba(0,0,0,.15);
+  }
+  #bar button {
+    padding: 14px 8px; border: 0; border-radius: 10px; min-height: 56px;
+    font-size: 16px; color: #fff; font-weight: 600;
+  }
+  #instalar {
+    position: fixed; top: 46px; right: 10px; z-index: 1000;
+    border: 0; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+    background: #1565c0; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2);
+  }
+  #instalar[hidden] { display: none; }
+  #bemvindo {
+    position: fixed; top: 84px; left: 10px; right: 10px; z-index: 999;
+    background: #fff8e1; border-left: 5px solid #1565c0; border-radius: 8px;
+    padding: 8px 34px 8px 10px; box-shadow: 0 1px 4px rgba(0,0,0,.2);
+    font-size: 13px; color: #333; line-height: 1.35;
+  }
+  #bemvindo[hidden] { display: none; }
+  #bemvindo-fechar {
+    position: absolute; top: 2px; right: 6px; border: 0; background: none;
+    font-size: 20px; line-height: 1; color: #555; padding: 4px;
+  }
+  #livre { background: #2e7d32; }
+  #ocupado { background: #1565c0; }
+  .popup-btn { margin-top: 6px; padding: 8px; width: 100%; border: 0; border-radius: 6px; background: #eee; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="status"></div>
+<div id="credito">MAL &middot; 2026</div>
+<div id="idiomas">
+  <button data-lang="pt">PT</button>
+  <button data-lang="ru">RU</button>
+  <button data-lang="fr">FR</button>
+  <button data-lang="en">EN</button>
+</div>
+<button id="instalar" hidden></button>
+<div id="bemvindo" hidden>
+  <span id="bemvindo-texto"></span>
+  <button id="bemvindo-fechar" aria-label="Fechar">&times;</button>
+</div>
+<div id="bar">
+  <button id="livre"></button>
+  <button id="ocupado"></button>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// Configura\u00e7\u00e3o do projeto Firebase "Lugarzinho"
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCupNDChhOeQf8QhsbpByn0zOObZLZMDG4",
+  authDomain: "lugarzinho-fc506.firebaseapp.com",
+  databaseURL: "https://lugarzinho-fc506-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "lugarzinho-fc506",
+  storageBucket: "lugarzinho-fc506.firebasestorage.app",
+  messagingSenderId: "719461500583",
+  appId: "1:719461500583:web:df171b20ffffdf2b6abd82",
+  measurementId: "G-Y13GPJXNNE"
+};
+
+// Zona e configura\u00e7\u00e3o
+const ZONA = "lisboa";
+const RAIO_LUGAR_M = 10;                          // raio para identificar um lugar (marcar e "Ocupei")
+const RAIO_CONFIRMAR_M = 25;                     // s\xf3 quem est\xe1 at\xe9 25 m do lugar pode confirmar que est\xe1 livre
+const LIMITE_SEGURANCA_MS = 90 * 60 * 1000;       // avisos com mais de 1h30 deixam de aparecer
+const CENTRO = [38.7115, -9.1640];                // Campo de Ourique
+const RAIO_ENQUADRAR_M = 300;                     // avisos a at\u00e9 300 m entram no enquadramento
+const PAUSA_UTILIZADOR_MS = 8000;                 // depois de arrastar o mapa, espera 8 s antes de o voltar a mexer
+
+// Textos da app em cada l\u00edngua
+const TEXTOS = {
+  pt: {
+    gps_a: "A localizar\u2026", gps_ok: "Localiza\u00e7\u00e3o ativa", gps_erro: "Sem localiza\u00e7\u00e3o. Ative o GPS.",
+    livre: "H\u00e1 lugar aqui", lib: "Libertei um lugar", ocupado: "Ocupei este lugar",
+    sem_gps: "Ainda sem localiza\u00e7\u00e3o. Ative o GPS.",
+    nao_encontrei: "N\u00e3o encontrei nenhum lugar marcado a menos de 10 metros de si.",
+    ja_marcado: "Este lugar j\u00e1 estava marcado. A marca\u00e7\u00e3o foi renovada.",
+    longe: "S\xf3 pode confirmar este lugar quando estiver perto dele (at\xe9 25 metros).",
+    bemvindo: "Para ter a app no ecr\xe3 do telem\xf3vel, toque em \xabInstalar app\xbb, no canto superior direito.", instrucoes_android: "Toque nos tr\xeas pontos do Chrome, no canto superior direito, e escolha \xabInstalar app\xbb.", instrucoes_outro: "Para instalar, abra esta p\xe1gina no Chrome (Android) ou no Safari (iPhone).",
+    instalar: "Instalar app", instrucoes_ios: "Toque no bot\xe3o Partilhar e escolha \xabAdicionar ao ecr\xe3 principal\xbb.",
+    titulo_livre: "Lugar livre", titulo_lib: "Lugar libertado",
+    conf: "confirma\u00e7\u00f5es", ainda_livre: "Ainda est\u00e1 livre",
+    marcado: m => `marcado h\u00e1 ${m} min`
+  },
+  ru: {
+    gps_a: "\u041e\u043f\u0440\u0435\u0434\u0435\u043b\u044f\u0435\u043c \u043c\u0435\u0441\u0442\u043e\u043f\u043e\u043b\u043e\u0436\u0435\u043d\u0438\u0435\u2026",
+    gps_ok: "\u0413\u0435\u043e\u043b\u043e\u043a\u0430\u0446\u0438\u044f \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u0430",
+    gps_erro: "\u041d\u0435\u0442 \u0433\u0435\u043e\u043b\u043e\u043a\u0430\u0446\u0438\u0438. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 GPS.",
+    livre: "\u0417\u0434\u0435\u0441\u044c \u0435\u0441\u0442\u044c \u043c\u0435\u0441\u0442\u043e",
+    lib: "\u041e\u0441\u0432\u043e\u0431\u043e\u0434\u0438\u043b \u043c\u0435\u0441\u0442\u043e",
+    ocupado: "\u0417\u0430\u043d\u044f\u043b \u044d\u0442\u043e \u043c\u0435\u0441\u0442\u043e",
+    sem_gps: "\u041f\u043e\u043a\u0430 \u043d\u0435\u0442 \u0433\u0435\u043e\u043b\u043e\u043a\u0430\u0446\u0438\u0438. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 GPS.",
+    nao_encontrei: "\u041d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u043e \u043d\u0438 \u043e\u0434\u043d\u043e\u0433\u043e \u043c\u0435\u0441\u0442\u0430 \u0432 \u0440\u0430\u0434\u0438\u0443\u0441\u0435 10 \u043c\u0435\u0442\u0440\u043e\u0432 \u043e\u0442 \u0432\u0430\u0441.",
+    ja_marcado: "\u042d\u0442\u043e \u043c\u0435\u0441\u0442\u043e \u0443\u0436\u0435 \u043e\u0442\u043c\u0435\u0447\u0435\u043d\u043e. \u041e\u0442\u043c\u0435\u0442\u043a\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0430.",
+    longe: "\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044c \u044d\u0442\u043e \u043c\u0435\u0441\u0442\u043e \u043c\u043e\u0436\u043d\u043e \u0442\u043e\u043b\u044c\u043a\u043e \u043d\u0430\u0445\u043e\u0434\u044f\u0441\u044c \u0440\u044f\u0434\u043e\u043c \u0441 \u043d\u0438\u043c (\u0432 \u043f\u0440\u0435\u0434\u0435\u043b\u0430\u0445 25 \u043c\u0435\u0442\u0440\u043e\u0432).",
+    bemvindo: "\u0427\u0442\u043e\u0431\u044b \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043d\u0430 \u044d\u043a\u0440\u0430\u043d \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0430, \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \xab\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c\xbb \u0432 \u043f\u0440\u0430\u0432\u043e\u043c \u0432\u0435\u0440\u0445\u043d\u0435\u043c \u0443\u0433\u043b\u0443.", instrucoes_android: "\u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u043d\u0430 \u0442\u0440\u0438 \u0442\u043e\u0447\u043a\u0438 \u0432 \u043f\u0440\u0430\u0432\u043e\u043c \u0432\u0435\u0440\u0445\u043d\u0435\u043c \u0443\u0433\u043b\u0443 Chrome \u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \xab\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435\xbb.", instrucoes_outro: "\u0427\u0442\u043e\u0431\u044b \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c, \u043e\u0442\u043a\u0440\u043e\u0439\u0442\u0435 \u044d\u0442\u0443 \u0441\u0442\u0440\u0430\u043d\u0438\u0446\u0443 \u0432 Chrome (Android) \u0438\u043b\u0438 \u0432 Safari (iPhone).",
+    instalar: "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c", instrucoes_ios: "\u041d\u0430\u0436\u043c\u0438\u0442\u0435 \xab\u041f\u043e\u0434\u0435\u043b\u0438\u0442\u044c\u0441\u044f\xbb \u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \xab\u0414\u043e\u0431\u0430\u0432\u0438\u0442\u044c \u043d\u0430 \u044d\u043a\u0440\u0430\u043d \xab\u0414\u043e\u043c\u043e\u0439\xbb\xbb.",
+    titulo_livre: "\u0421\u0432\u043e\u0431\u043e\u0434\u043d\u043e\u0435 \u043c\u0435\u0441\u0442\u043e",
+    titulo_lib: "\u041c\u0435\u0441\u0442\u043e \u043e\u0441\u0432\u043e\u0431\u043e\u0436\u0434\u0435\u043d\u043e",
+    conf: "\u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u0439",
+    ainda_livre: "\u0412\u0441\u0451 \u0435\u0449\u0451 \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e",
+    marcado: m => `\u043e\u0442\u043c\u0435\u0447\u0435\u043d\u043e ${m} \u043c\u0438\u043d \u043d\u0430\u0437\u0430\u0434`
+  },
+  fr: {
+    gps_a: "Localisation en cours\u2026", gps_ok: "Localisation active", gps_erro: "Pas de localisation. Activez le GPS.",
+    livre: "Place libre ici", lib: "J'ai lib\u00e9r\u00e9 une place", ocupado: "J'ai occup\u00e9 cette place",
+    sem_gps: "Pas encore de localisation. Activez le GPS.",
+    nao_encontrei: "Aucune place marqu\u00e9e \u00e0 moins de 10 m\u00e8tres de vous.",
+    ja_marcado: "Cette place \u00e9tait d\u00e9j\u00e0 marqu\u00e9e. Le marquage a \u00e9t\u00e9 renouvel\u00e9.",
+    longe: "Vous ne pouvez confirmer cette place que lorsque vous \xeates \xe0 proximit\xe9 (25 m\xe8tres maximum).",
+    bemvindo: "Pour avoir l'appli sur l'\xe9cran de votre t\xe9l\xe9phone, touchez \xab Installer \xbb en haut \xe0 droite.", instrucoes_android: "Touchez les trois points en haut \xe0 droite de Chrome, puis \xab Installer l'appli \xbb.", instrucoes_outro: "Pour installer, ouvrez cette page dans Chrome (Android) ou Safari (iPhone).",
+    instalar: "Installer", instrucoes_ios: "Touchez le bouton Partager puis \xab Sur l'\xe9cran d'accueil \xbb.",
+    titulo_livre: "Place libre", titulo_lib: "Place lib\u00e9r\u00e9e",
+    conf: "confirmations", ainda_livre: "Il est encore libre",
+    marcado: m => `marqu\u00e9 il y a ${m} min`
+  },
+  en: {
+    gps_a: "Locating\u2026", gps_ok: "Location active", gps_erro: "No location. Turn on GPS.",
+    livre: "Free spot here", lib: "I freed a spot", ocupado: "I occupied this spot",
+    sem_gps: "No location yet. Turn on GPS.",
+    nao_encontrei: "No spot marked within 10 metres of you.",
+    ja_marcado: "This spot was already marked. The marking was renewed.",
+    longe: "You can only confirm this spot when you are near it (within 25 metres).",
+    bemvindo: "To put the app on your phone screen, tap \u201cInstall app\u201d in the top right corner.", instrucoes_android: "Tap the three dots at the top right of Chrome and choose \u201cInstall app\u201d.", instrucoes_outro: "To install, open this page in Chrome (Android) or Safari (iPhone).",
+    instalar: "Install app", instrucoes_ios: "Tap the Share button and choose \u2018Add to Home Screen\u2019.",
+    titulo_livre: "Free spot", titulo_lib: "Freed spot",
+    conf: "confirmations", ainda_livre: "Still free",
+    marcado: m => `marked ${m} min ago`
+  }
+};
+
+let idioma = "pt";
+try {
+  const guardado = localStorage.getItem("idioma");
+  if (TEXTOS[guardado]) idioma = guardado;
+} catch (e) { /* sem armazenamento local: usa o padr\u00e3o */ }
+
+let estadoGps = "gps_a";
+let pos = null;
+let avisosAtuais = {};
+
+function T() { return TEXTOS[idioma]; }
+
+function aplicarIdioma() {
+  const t = T();
+  document.documentElement.lang = idioma;
+  document.getElementById("status").textContent = t[estadoGps];
+  document.getElementById("livre").textContent = t.livre;
+  document.getElementById("ocupado").textContent = t.ocupado;
+  document.getElementById("instalar").textContent = t.instalar;
+  document.getElementById("bemvindo-texto").textContent = t.bemvindo;
+  document.querySelectorAll("#idiomas button").forEach(b =>
+    b.classList.toggle("ativo", b.dataset.lang === idioma));
+}
+
+function mudarIdioma(l) {
+  idioma = l;
+  try { localStorage.setItem("idioma", l); } catch (e) { /* ignora */ }
+  aplicarIdioma();
+  desenharAvisos();
+}
+
+document.querySelectorAll("#idiomas button").forEach(b => {
+  b.onclick = () => mudarIdioma(b.dataset.lang);
+});
+
+firebase.initializeApp(FIREBASE_CONFIG);
+const db = firebase.database();
+
+// Diferenca entre o relogio do telemovel e o do servidor, para todos usarem a mesma hora
+let offsetServidor = 0;
+db.ref(".info/serverTimeOffset").on("value", s => { offsetServidor = s.val() || 0; });
+function agoraServidor() { return Date.now() + offsetServidor; }
+const ref = db.ref(`zonas/${ZONA}/avisos`);
+
+const map = L.map("map").setView(CENTRO, 16);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: "\u00a9 OpenStreetMap"
+}).addTo(map);
+const camada = L.layerGroup().addTo(map);
+
+// Bolinha vermelha que indica a posi\u00e7\u00e3o do utilizador
+const minhaPosicao = L.circleMarker(CENTRO, {
+  radius: 9, color: "#ffffff", weight: 3,
+  fillColor: "#e53935", fillOpacity: 1
+}).addTo(map);
+let centrado = false;
+
+let pausaAteMs = 0;
+let ultimoAjuste = 0;
+let aAjustar = false;
+
+// Se o utilizador arrastar ou ampliar o mapa, a app deixa de o mexer durante alguns segundos
+map.on("dragstart", () => { pausaAteMs = Date.now() + PAUSA_UTILIZADOR_MS; });
+map.on("zoomstart", () => { if (!aAjustar) pausaAteMs = Date.now() + PAUSA_UTILIZADOR_MS; });
+
+// Mant\u00e9m o carro vis\u00edvel e, se houver lugares perto, enquadra-os tamb\u00e9m
+function ajustarVista() {
+  if (!pos || Date.now() < pausaAteMs) return;
+  const tempoLocal = Date.now();
+  if (tempoLocal - ultimoAjuste < 1500) return;
+  ultimoAjuste = tempoLocal;
+  const agora = agoraServidor();
+
+  const proximos = [];
+  for (const id in avisosAtuais) {
+    const a = avisosAtuais[id];
+    if (agora - a.ts > LIMITE_SEGURANCA_MS) continue;
+    if (distanciaM(pos, a) <= RAIO_ENQUADRAR_M) proximos.push([a.lat, a.lng]);
+  }
+
+  aAjustar = true;
+  if (proximos.length > 0) {
+    const limites = L.latLngBounds([[pos.lat, pos.lng], ...proximos]);
+    map.fitBounds(limites, {
+      paddingTopLeft: [40, 70],
+      paddingBottomRight: [40, 150],
+      maxZoom: 18
+    });
+  } else {
+    const p = map.latLngToContainerPoint([pos.lat, pos.lng]);
+    const tam = map.getSize();
+    const dentro = p.x > 50 && p.x < tam.x - 50 && p.y > 90 && p.y < tam.y - 170;
+    if (!dentro) map.panTo([pos.lat, pos.lng]);
+  }
+  aAjustar = false;
+}
+
+navigator.geolocation.watchPosition(
+  p => {
+    pos = { lat: p.coords.latitude, lng: p.coords.longitude };
+    minhaPosicao.setLatLng([pos.lat, pos.lng]);
+    if (!centrado) {
+      aAjustar = true;
+      map.setView([pos.lat, pos.lng], 17);
+      aAjustar = false;
+      centrado = true;
+    } else {
+      ajustarVista();
+    }
+    estadoGps = "gps_ok";
+    aplicarIdioma();
+  },
+  () => { estadoGps = "gps_erro"; aplicarIdioma(); },
+  { enableHighAccuracy: true }
+);
+
+// Dist\u00e2ncia em metros entre dois pontos
+function distanciaM(a, b) {
+  const R = 6371000, t = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * t, dLng = (b.lng - a.lng) * t;
+  const x = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(a.lat * t) * Math.cos(b.lat * t) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+// Cada lugar s\u00f3 pode ter um aviso ativo: se j\u00e1 existir um a menos de 10 metros, renova-se em vez de duplicar
+function publicar(tipo) {
+  if (!pos) { alert(T().sem_gps); return; }
+  const agora = agoraServidor();
+  let existenteId = null;
+  for (const id in avisosAtuais) {
+    const a = avisosAtuais[id];
+    if (agora - a.ts > LIMITE_SEGURANCA_MS) continue;
+    if (distanciaM(pos, a) <= RAIO_LUGAR_M) { existenteId = id; break; }
+  }
+  if (existenteId) {
+    ref.child(existenteId).update({ tipo, ts: firebase.database.ServerValue.TIMESTAMP });
+    alert(T().ja_marcado);
+    return;
+  }
+  ref.push({ lat: pos.lat, lng: pos.lng, tipo, ts: firebase.database.ServerValue.TIMESTAMP, conf: 0 });
+}
+
+// Remove o aviso mais pr\u00f3ximo quando a pessoa estaciona l\u00e1
+function ocupei() {
+  if (!pos) { alert(T().sem_gps); return; }
+  let melhorId = null, melhorDist = Infinity;
+  const agora = agoraServidor();
+  for (const id in avisosAtuais) {
+    const a = avisosAtuais[id];
+    if (agora - a.ts > LIMITE_SEGURANCA_MS) continue;
+    const d = distanciaM(pos, a);
+    if (d < melhorDist) { melhorDist = d; melhorId = id; }
+  }
+  if (!melhorId || melhorDist > RAIO_LUGAR_M) {
+    alert(T().nao_encontrei);
+    return;
+  }
+  ref.child(melhorId).remove();
+}
+
+function confirmar(id) {
+  if (!pos) { alert(T().sem_gps); return; }
+  const aviso = avisosAtuais[id];
+  if (!aviso || distanciaM(pos, aviso) > RAIO_CONFIRMAR_M) { alert(T().longe); return; }
+  const base = `zonas/${ZONA}/avisos/${id}`;
+  db.ref(`${base}/conf`).transaction(c => (c || 0) + 1);
+  db.ref(`${base}/ts`).set(firebase.database.ServerValue.TIMESTAMP);
+}
+
+window.confirmar = confirmar;
+
+// Desenha os avisos ativos; atualiza os que j\u00e1 existem sem fechar popups abertos
+const marcadores = {};
+const OPCOES_POPUP = { autoPanPaddingTopLeft: [40, 70], autoPanPaddingBottomRight: [40, 150] };
+function desenharAvisos() {
+  const t = T();
+  const agora = agoraServidor();
+  const visiveis = {};
+  for (const id in avisosAtuais) {
+    const a = avisosAtuais[id];
+    if (agora - a.ts > LIMITE_SEGURANCA_MS) continue;
+    visiveis[id] = true;
+    const min = Math.max(0, Math.round((agora - a.ts) / 60000));
+    const cor = a.tipo === "livre" ? "#2e7d32" : "#1565c0";
+    const texto = a.tipo === "livre" ? t.titulo_livre : t.titulo_lib;
+    const html = `<strong>${texto}</strong><br>${t.marcado(min)} \u00b7 ${t.conf}: ${a.conf || 0}` +
+      `<br><button class="popup-btn" onclick="confirmar('${id}')">${t.ainda_livre}</button>`;
+    if (marcadores[id]) {
+      marcadores[id].setStyle({ color: cor, fillColor: cor });
+      marcadores[id].setPopupContent(html);
+    } else {
+      marcadores[id] = L.circleMarker([a.lat, a.lng], {
+        radius: 10, color: cor, fillColor: cor, fillOpacity: 0.85
+      }).bindPopup(html, OPCOES_POPUP).addTo(camada);
+    }
+  }
+  for (const id in marcadores) {
+    if (!visiveis[id]) { camada.removeLayer(marcadores[id]); delete marcadores[id]; }
+  }
+}
+
+// Os avisos s\u00f3 desaparecem quando algu\u00e9m marca "ocupado" ou passa o limite de tempo
+ref.on("value", snap => {
+  avisosAtuais = snap.val() || {};
+  desenharAvisos();
+});
+
+document.getElementById("livre").onclick = () => publicar("livre");
+document.getElementById("ocupado").onclick = () => ocupei();
+
+// Instalar a app no telem\u00f3vel
+const jaInstalada = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+const eIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const eAndroid = /android/i.test(navigator.userAgent);
+let eventoInstalar = null;
+const botaoInstalar = document.getElementById("instalar");
+const bemvindo = document.getElementById("bemvindo");
+
+// Mostra o bot\u00e3o sempre que a app ainda n\u00e3o est\u00e1 instalada
+botaoInstalar.hidden = jaInstalada;
+
+// Android (Chrome): quando o browser permite, o bot\u00e3o abre diretamente a instala\u00e7\u00e3o
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  eventoInstalar = e;
+});
+window.addEventListener("appinstalled", () => {
+  botaoInstalar.hidden = true;
+  bemvindo.hidden = true;
+  eventoInstalar = null;
+});
+
+botaoInstalar.onclick = async () => {
+  if (eventoInstalar) {
+    eventoInstalar.prompt();
+    await eventoInstalar.userChoice;
+    eventoInstalar = null;
+    return;
+  }
+  if (eIOS) alert(T().instrucoes_ios);
+  else if (eAndroid) alert(T().instrucoes_android);
+  else alert(T().instrucoes_outro);
+};
+
+// Mensagem de boas-vindas: aparece uma vez por aparelho, at\u00e9 ser fechada
+let bemvindoVisto = false;
+try { bemvindoVisto = localStorage.getItem("bemvindo_visto") === "1"; } catch (e) { /* ignora */ }
+if (!jaInstalada && !bemvindoVisto) bemvindo.hidden = false;
+document.getElementById("bemvindo-fechar").onclick = () => {
+  bemvindo.hidden = true;
+  try { localStorage.setItem("bemvindo_visto", "1"); } catch (e) { /* ignora */ }
+};
+
+aplicarIdioma();
+
+// Registar o service worker (necess\u00e1rio para instalar a app no Android)
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js");
+}
+</script>
+</body>
+</html>
